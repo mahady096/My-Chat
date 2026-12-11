@@ -138,17 +138,6 @@ export default function App() {
     finally { setBusy(false); }
   }
 
-  async function continueAsGuest() {
-    setBusy(true); setNotice("");
-    try {
-      const { error } = await supabase.auth.signInAnonymously({
-        options: { data: { display_name: displayName.trim() || "Guest" } }
-      });
-      if (error) throw error;
-    } catch (err) { setNotice(err.message); }
-    finally { setBusy(false); }
-  }
-
   async function createInvite() {
     setBusy(true); setNotice("");
     const {data,error} = await supabase.rpc("create_chat_invite");
@@ -214,11 +203,6 @@ export default function App() {
         <label>পাসওয়ার্ড<input type="password" minLength="6" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="কমপক্ষে ৬ অক্ষর"/></label>
         <button className="primary" disabled={busy}>{busy?"অপেক্ষা করুন...":authMode==="login"?"লগইন":"অ্যাকাউন্ট তৈরি করুন"}</button>
       </form>
-      <div className="or">অথবা</div>
-      <label>গেস্ট নাম (ঐচ্ছিক)<input value={displayName} onChange={e=>setDisplayName(e.target.value)} placeholder="যেমন: Guest 1" /></label>
-      <button type="button" className="outline wide" onClick={continueAsGuest} disabled={busy}>
-        {busy ? "অপেক্ষা করুন..." : "গেস্ট হিসেবে প্রবেশ"}
-      </button>
       {notice && <div className="notice">{notice}</div>}
       <div className="secure"><LockKeyhole size={14}/> নিরাপদ ব্যক্তিগত চ্যাট</div>
     </div>
@@ -230,7 +214,7 @@ export default function App() {
         <div className="mini-brand"><MessageCircle size={22}/><b>MyChat</b></div>
         <div className="header-actions"><button title="নতুন ইনভাইট" onClick={createInvite}><UserPlus size={19}/></button><button title="লগআউট" onClick={logout}><LogOut size={19}/></button></div>
       </header>
-      <div className="profile-strip"><div className="avatar">{initials(profile?.display_name || "M")}</div><div><b>{profile?.display_name || "MyChat User"}</b><small>{session.user.is_anonymous ? "গেস্ট অ্যাকাউন্ট" : "তোমার অ্যাকাউন্ট"}</small></div></div>
+      <div className="profile-strip"><div className="avatar">{initials(profile?.display_name || "M")}</div><div><b>{profile?.display_name || "MyChat User"}</b><small>তোমার অ্যাকাউন্ট</small></div></div>
       <div className="search-box"><Search size={17}/><span>চ্যাট খুঁজুন</span></div>
       <div className="section-label">চ্যাট</div>
       {chats.length===0 ? <div className="empty-list"><MessageCircle size={34}/><b>এখনো কোনো চ্যাট নেই</b><p>ইনভাইট তৈরি করে বন্ধুকে যুক্ত করো, অথবা বন্ধুর কোড গ্রহণ করো।</p></div> :
