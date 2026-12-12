@@ -1,56 +1,59 @@
-# MyChat
+# MyChat — Multi-Friend + Temporary Username Accounts
 
-WhatsApp-inspired private two-person real-time chat starter project.
+React + Vite chat app using Supabase Auth, Postgres RLS, and Realtime.
 
-## Stack
-- React + Vite
-- Supabase Auth
-- Supabase Postgres + Row Level Security
-- Supabase Realtime (messages, read receipts, typing/presence broadcast)
+## Temporary account flow
+- Sign up with a unique username, display name, and password (no email required).
+- Sign in on another device with the same username and password.
+- From **Settings**, add a real email address. Supabase sends a verification message.
+- After confirming the email, sign in with that email and the same password. Existing user ID, friends, and chats remain the same.
 
-> This starter uses Supabase Auth so Supabase RLS can securely identify the signed-in user. Do not put a Supabase service-role key or Firebase private credentials in browser code.
+Temporary usernames are converted to an internal Supabase Auth email (`username@mychat.invalid`). This is an internal login identifier only; it is not a mailbox. Once a real email is verified, the real email becomes the Supabase Auth login. The app accepts either username (before conversion) or email (after conversion).
 
-## 1. Create Supabase project
-1. Create a project at https://supabase.com.
-2. Open **SQL Editor**.
-3. Paste and run `supabase/schema.sql`.
-4. In **Project Settings → API**, copy the Project URL and anon/publishable key.
-5. In **Authentication → URL Configuration**, add your local URL `http://localhost:5173` and your deployed Vercel URL to Site URL / Redirect URLs as appropriate.
-6. For quick testing, email confirmation can be disabled in Authentication settings. For production, keep email confirmation enabled and configure SMTP.
+## 1. Supabase database
+If setting up a new project:
+1. Run `supabase/schema.sql` in Supabase SQL Editor.
+2. Run `supabase/multi_friend_migration.sql` to allow each user to have multiple separate one-to-one chats.
 
-## 2. Run locally
+If the existing project already has the schema and Multi-Friend migration, do not rerun the base schema unnecessarily.
+
+## 2. Deploy the username account Edge Function
+The browser must never receive the Supabase service-role key. The Edge Function uses it only on the server to create an Auth user with a confirmed internal login identifier.
+
+With Supabase CLI:
 ```bash
-npm install
-cp .env.example .env
+supabase secrets set SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
+supabase functions deploy username-auth
 ```
-Edit `.env`:
+`SUPABASE_URL` is supplied automatically in the Supabase Edge Function environment. If it is not present in your project, set it as an Edge Function secret too.
+
+Function source:
+`supabase/functions/username-auth/index.ts`
+
+You can also create an Edge Function named `username-auth` in the Supabase Dashboard and paste the contents of that file. Add `SUPABASE_SERVICE_ROLE_KEY` in the project's Edge Function secrets.
+
+## 3. Frontend environment
+`.env.example` contains only public browser settings:
 ```env
 VITE_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 VITE_SUPABASE_ANON_KEY=YOUR_SUPABASE_ANON_OR_PUBLISHABLE_KEY
 ```
-Then:
+Set the same two variables in Vercel. Never add the service-role key to `.env`, Vercel frontend variables, or GitHub.
+
+## 4. Email confirmation
+In Supabase **Authentication → URL Configuration**, set the deployed Vercel URL as the Site URL and add it to Redirect URLs. Configure SMTP for reliable email delivery. Email confirmation should be enabled for the real email upgrade flow.
+
+## 5. Deploy frontend
 ```bash
+npm install
 npm run dev
 ```
-Open the local URL printed by Vite.
+Push the project to GitHub and deploy it on Vercel. Add the two public environment variables in Vercel and redeploy after changes.
 
-## 3. Test two-person invite flow
-1. Create account A using one email address.
-2. Create account B in another browser/incognito window using a different email address.
-3. From account A, choose **ইনভাইট তৈরি** and copy the code.
-4. From account B, choose **কোড ব্যবহার**, paste the code, and accept.
-5. Both accounts should now see the private chat.
-
-The database only permits each account to join one two-person conversation in this initial version. Invite codes expire after 24 hours and can be used once.
-
-## 4. Deploy to Vercel
-1. Push this folder to a GitHub repository.
-2. Import the repository in Vercel.
-3. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` under Vercel Project → Settings → Environment Variables.
-4. Deploy.
-5. Add the Vercel domain to Supabase Authentication URL Configuration.
-
-## Current MVP scope / next development
-Text chat, account signup/login, one-time invite codes, RLS-protected conversation access, realtime message updates, basic read receipts, typing broadcast, and online presence are included as a starter.
-
-File upload UI, browser push notifications, end-to-end encryption, message editing/deletion, account recovery UX, rate limiting, abuse reporting, and production-grade presence/read-receipt hardening are not yet implemented. Do not describe this starter as end-to-end encrypted. Before public launch, test RLS thoroughly, configure SMTP, add rate limits and abuse controls, and review database policies.
+## Important security / rollout notes
+- The internal username login is intended for early/private testing. Before public launch, add signup rate limiting, abuse controls, and a username recovery flow.
+- Usernames are unique and restricted to 3–24 lowercase English letters, digits, and underscore.
+- The real email is verified through Supabase Auth. The user's Auth ID is unchanged, so existing profiles, memberships, and messages stay associated with the same account.
+- Never expose the service-role key in client code.
+- Review RLS policies and test with two or more accounts before inviting real users.
+- This app is not end-to-end encrypted.
