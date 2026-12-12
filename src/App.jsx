@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   MessageCircle, Send, LogOut, UserPlus, Search, MoreVertical,
-  Paperclip, Check, CheckCheck, ArrowLeft, Copy, Plus, LockKeyhole
+  Paperclip, Check, CheckCheck, ArrowLeft, Copy, Plus, LockKeyhole, Settings, Mail
 } from "lucide-react";
 import { supabase } from "./supabase";
 
@@ -12,7 +12,9 @@ export default function App() {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
   const [authMode, setAuthMode] = useState("login");
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
+  const [emailToAdd, setEmailToAdd] = useState("");
+  const [showSettings, setShowSettings] = useState(false);
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [notice, setNotice] = useState("");
@@ -119,21 +121,50 @@ export default function App() {
 
   useEffect(() => { bottomRef.current?.scrollIntoView({behavior:"smooth"}); }, [messages]);
 
+  const usernameEmail = (value) => `${value.trim().toLowerCase()}@mychat.invalid`;
+
   async function authenticate(e) {
     e.preventDefault(); setBusy(true); setNotice("");
+    const cleanUsername = username.trim().toLowerCase();
     try {
+      if (authMode === "signup" && !/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
+        throw new Error("ইউজারনেম ৩-২৪ অক্ষরের হতে হবে; শুধু ইংরেজি ছোট হাতের অক্ষর, সংখ্যা ও _ ব্যবহার করো।");
+      }
       if (authMode === "signup") {
-        const {error} = await supabase.auth.signUp({
-          email, password,
-          options:{data:{display_name:displayName.trim() || email.split("@")[0]}}
+        const { data, error } = await supabase.functions.invoke("username-auth", {
+          body: {
+            action: "signup",
+            username: cleanUsername,
+            display_name: displayName.trim() || cleanUsername,
+            password
+          }
         });
         if (error) throw error;
-        setNotice("অ্যাকাউন্ট তৈরি হয়েছে। ইমেইল confirmation চালু থাকলে ইনবক্স থেকে নিশ্চিত করুন, তারপর লগইন করুন।");
-        setAuthMode("login");
+        if (data?.error) throw new Error(data.error);
+        const { error: loginError } = await supabase.auth.signInWithPassword({
+          email: usernameEmail(cleanUsername), password
+        });
+        if (loginError) throw loginError;
+        setNotice("অস্থায়ী অ্যাকাউন্ট তৈরি হয়েছে। এখন চ্যাট শুরু করতে পারো।");
       } else {
-        const {error} = await supabase.auth.signInWithPassword({email,password});
+        const loginEmail = cleanUsername.includes("@") ? cleanUsername : usernameEmail(cleanUsername);
+        const { error } = await supabase.auth.signInWithPassword({
+          email: loginEmail, password
+        });
         if (error) throw error;
       }
+    } catch(err) { setNotice(err.message || "অ্যাকাউন্টে প্রবেশ করা যায়নি।"); }
+    finally { setBusy(false); }
+  }
+
+  async function upgradeWithEmail(e) {
+    e.preventDefault(); setBusy(true); setNotice("");
+    try {
+      const cleanEmail = emailToAdd.trim().toLowerCase();
+      if (!cleanEmail) throw new Error("ইমেইল ঠিকানা লিখো।");
+      const { error } = await supabase.auth.updateUser({ email: cleanEmail });
+      if (error) throw error;
+      setNotice("ইমেইলে verification link পাঠানো হয়েছে। লিংকে ক্লিক করলে অ্যাকাউন্ট স্থায়ী হবে।");
     } catch(err) { setNotice(err.message); }
     finally { setBusy(false); }
   }
@@ -148,20 +179,21 @@ export default function App() {
 
   async function acceptInvite(e) {
     e.preventDefault(); setBusy(true); setNotice("");
-    const {data,error} = await supabase.rpc("accept_chat_invite", {p_code:partnerCode.trim().toUpperCase()});
+    const {data: conversationId,error} = await supabase.rpc("accept_chat_invite", {p_code:partnerCode.trim().toUpperCase()});
     if (error) setNotice(error.message);
     else {
-      setNotice("ইনভাইট গ্রহণ করা হয়েছে। এখন চ্যাট করতে পারবেন।");
-      setPartnerCode(""); setShowInvite(false); await loadChats();
-      const {data: c} = await supabase.from("conversation_members").select("conversation_id")
-        .eq("user_id",session.user.id).order("created_at",{ascending:false}).limit(1).maybeSingle();
-      if (c) setTimeout(async()=> {
-        const {data: row} = await supabase.from("conversations").select("id,created_at,conversation_members(user_id,profiles(display_name,avatar_url))").eq("id",c.conversation_id).single();
-        if (row) {
-          const other=row.conversation_members.find(m=>m.user_id!==session.user.id)?.profiles;
-          setActiveChat({id:row.id,other:other||{display_name:"MyChat User"},created_at:row.created_at});
-        }
-      },250);
+      setNotice("বন্ধুকে যুক্ত করা হয়েছে। এখন চ্যাট করতে পারবেন।");
+      setPartnerCode(""); setInviteCode(""); setShowInvite(false);
+      const {data: row, error: rowError} = await supabase.from("conversations")
+        .select("id,created_at,conversation_members(user_id,profiles(display_name,avatar_url))")
+        .eq("id",conversationId).single();
+      if (rowError) setNotice(rowError.message);
+      else if (row) {
+        const other=row.conversation_members.find(m=>m.user_id!==session.user.id)?.profiles;
+        const chat={id:row.id,other:other||{display_name:"MyChat User"},created_at:row.created_at};
+        setChats(prev=>[chat,...prev.filter(c=>c.id!==chat.id)]);
+        setActiveChat(chat);
+      }
     }
     setBusy(false);
   }
@@ -195,13 +227,14 @@ export default function App() {
   if (!session) return <div className="auth-page">
     <div className="auth-card">
       <div className="brand-mark"><MessageCircle size={30}/></div>
-      <h1>MyChat</h1><p className="muted">ব্যক্তিগত কথোপকথন, শুধু তোমাদের দুজনের</p>
+      <h1>MyChat</h1><p className="muted">ব্যক্তিগত চ্যাট, বন্ধুদের সঙ্গে আলাদা কথোপকথন</p>
       <div className="tabs"><button className={authMode==="login"?"selected":""} onClick={()=>setAuthMode("login")}>লগইন</button><button className={authMode==="signup"?"selected":""} onClick={()=>setAuthMode("signup")}>নতুন অ্যাকাউন্ট</button></div>
       <form onSubmit={authenticate} className="stack">
-        {authMode==="signup" && <label>তোমার নাম<input value={displayName} onChange={e=>setDisplayName(e.target.value)} placeholder="নাম" /></label>}
-        <label>ইমেইল<input type="email" required value={email} onChange={e=>setEmail(e.target.value)} placeholder="name@example.com"/></label>
-        <label>পাসওয়ার্ড<input type="password" minLength="6" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="কমপক্ষে ৬ অক্ষর"/></label>
-        <button className="primary" disabled={busy}>{busy?"অপেক্ষা করুন...":authMode==="login"?"লগইন":"অ্যাকাউন্ট তৈরি করুন"}</button>
+        {authMode==="signup" && <label>তোমার নাম<input value={displayName} onChange={e=>setDisplayName(e.target.value)} placeholder="যে নামে বন্ধুরা দেখবে" /></label>}
+        <label>ইউজারনেম<input autoComplete="username" required minLength="3" maxLength="24" value={username} onChange={e=>setUsername(e.target.value.toLowerCase())} placeholder={authMode==="login"?"ইউজারনেম অথবা ইমেইল":"যেমন: mahady_01"}/></label>
+        <small className="muted">ইংরেজি অক্ষর, সংখ্যা ও _ ব্যবহার করো।</small>
+        <label>পাসওয়ার্ড<input autoComplete={authMode==="signup"?"new-password":"current-password"} type="password" minLength="6" required value={password} onChange={e=>setPassword(e.target.value)} placeholder="কমপক্ষে ৬ অক্ষর"/></label>
+        <button className="primary" disabled={busy}>{busy?"অপেক্ষা করুন...":authMode==="login"?"লগইন":"অস্থায়ী অ্যাকাউন্ট তৈরি"}</button>
       </form>
       {notice && <div className="notice">{notice}</div>}
       <div className="secure"><LockKeyhole size={14}/> নিরাপদ ব্যক্তিগত চ্যাট</div>
@@ -212,9 +245,9 @@ export default function App() {
     <aside className={`sidebar ${activeChat?"hide-mobile":""}`}>
       <header className="side-header">
         <div className="mini-brand"><MessageCircle size={22}/><b>MyChat</b></div>
-        <div className="header-actions"><button title="নতুন ইনভাইট" onClick={createInvite}><UserPlus size={19}/></button><button title="লগআউট" onClick={logout}><LogOut size={19}/></button></div>
+        <div className="header-actions"><button title="সেটিংস" onClick={()=>setShowSettings(true)}><Settings size={19}/></button><button title="নতুন ইনভাইট" onClick={createInvite}><UserPlus size={19}/></button><button title="লগআউট" onClick={logout}><LogOut size={19}/></button></div>
       </header>
-      <div className="profile-strip"><div className="avatar">{initials(profile?.display_name || "M")}</div><div><b>{profile?.display_name || "MyChat User"}</b><small>তোমার অ্যাকাউন্ট</small></div></div>
+      <div className="profile-strip"><div className="avatar">{initials(profile?.display_name || "M")}</div><div><b>{profile?.display_name || "MyChat User"}</b><small>{session.user.is_anonymous || session.user.email?.endsWith("@mychat.invalid") ? "অস্থায়ী অ্যাকাউন্ট" : "স্থায়ী অ্যাকাউন্ট"}</small></div></div>
       <div className="search-box"><Search size={17}/><span>চ্যাট খুঁজুন</span></div>
       <div className="section-label">চ্যাট</div>
       {chats.length===0 ? <div className="empty-list"><MessageCircle size={34}/><b>এখনো কোনো চ্যাট নেই</b><p>ইনভাইট তৈরি করে বন্ধুকে যুক্ত করো, অথবা বন্ধুর কোড গ্রহণ করো।</p></div> :
@@ -247,15 +280,28 @@ export default function App() {
         </form>
       </> : <div className="welcome">
         <div className="welcome-icon"><MessageCircle size={54}/></div><h2>MyChat-এ স্বাগতম</h2>
-        <p>ব্যক্তিগতভাবে কথা বলতে ইনভাইট তৈরি করো অথবা পাওয়া কোড দিয়ে চ্যাট শুরু করো।</p>
+        <p>নতুন বন্ধুকে যুক্ত করতে ইনভাইট কোড তৈরি করো অথবা বন্ধুর দেওয়া কোড ব্যবহার করো। প্রত্যেক বন্ধুর সঙ্গে আলাদা চ্যাট থাকবে।</p>
         <div className="welcome-actions"><button className="primary" onClick={createInvite}><UserPlus size={17}/> ইনভাইট তৈরি</button><button className="outline" onClick={()=>setShowInvite(true)}>কোড ব্যবহার</button></div>
       </div>}
     </main>
 
+    {showSettings && <div className="modal-backdrop" onClick={()=>setShowSettings(false)}><div className="modal" onClick={e=>e.stopPropagation()}>
+      <button className="modal-close" onClick={()=>setShowSettings(false)}>×</button>
+      <div className="brand-mark small"><Settings/></div><h2>অ্যাকাউন্ট সেটিংস</h2>
+      <p className="muted">বর্তমান নাম: {profile?.display_name || displayName || "MyChat User"}</p>
+      {(session.user.is_anonymous || session.user.email?.endsWith("@mychat.invalid")) ? <>
+        <p className="muted">এটি অস্থায়ী অ্যাকাউন্ট। ইমেইল নিশ্চিত করলে স্থায়ী অ্যাকাউন্ট হবে।</p>
+        <form onSubmit={upgradeWithEmail} className="stack">
+          <label>ইমেইল ঠিকানা<input type="email" required value={emailToAdd} onChange={e=>setEmailToAdd(e.target.value)} placeholder="name@example.com"/></label>
+          <button className="primary" disabled={busy}><Mail size={16}/> ইমেইল verification পাঠাও</button>
+        </form>
+      </> : <p className="notice">তোমার অ্যাকাউন্টে ইমেইল যুক্ত আছে: {session.user.email}</p>}
+      {notice && <div className="notice">{notice}</div>}
+    </div></div>}
     {showInvite && <div className="modal-backdrop" onClick={()=>setShowInvite(false)}><div className="modal" onClick={e=>e.stopPropagation()}>
       <button className="modal-close" onClick={()=>setShowInvite(false)}>×</button>
-      <div className="brand-mark small"><UserPlus/></div><h2>বন্ধুকে যুক্ত করো</h2><p className="muted">একটি ইনভাইট কোড তৈরি করো অথবা বন্ধুর দেওয়া কোড লিখো।</p>
-      {inviteCode ? <div className="code-card"><small>তোমার ইনভাইট কোড</small><strong>{inviteCode}</strong><button className="outline" onClick={()=>navigator.clipboard?.writeText(inviteCode)}><Copy size={15}/> কপি</button><small>কোডটি বন্ধুকে পাঠাও। একবার ব্যবহারযোগ্য।</small></div> : <button className="primary wide" onClick={createInvite} disabled={busy}>নতুন ইনভাইট কোড তৈরি</button>}
+      <div className="brand-mark small"><UserPlus/></div><h2>বন্ধুকে যুক্ত করো</h2><p className="muted">প্রতিটি বন্ধুর জন্য আলাদা ইনভাইট কোড তৈরি করো অথবা বন্ধুর দেওয়া কোড লিখো।</p>
+      {inviteCode ? <div className="code-card"><small>তোমার ইনভাইট কোড</small><strong>{inviteCode}</strong><button className="outline" onClick={()=>navigator.clipboard?.writeText(inviteCode)}><Copy size={15}/> কপি</button><small>কোডটি একজন বন্ধুকে পাঠাও। এটি একবার ব্যবহারযোগ্য এবং ২৪ ঘণ্টা বৈধ।</small></div> : <button className="primary wide" onClick={createInvite} disabled={busy}>নতুন ইনভাইট কোড তৈরি</button>}
       <div className="or">অথবা</div>
       <form onSubmit={acceptInvite} className="stack"><label>বন্ধুর ইনভাইট কোড<input value={partnerCode} onChange={e=>setPartnerCode(e.target.value.toUpperCase())} placeholder="যেমন: A1B2C3D4" maxLength={8}/></label><button className="primary" disabled={busy || partnerCode.trim().length<6}>কোড গ্রহণ করে চ্যাট শুরু</button></form>
       {notice && <div className="notice">{notice}</div>}
