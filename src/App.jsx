@@ -19,6 +19,20 @@ const initials = (name = "M") =>
 const usernameEmail = (value) =>
   `${value.trim().toLowerCase()}@mychat.invalid`;
 
+// Turns a failed Edge Function call into a message that says what is really wrong.
+async function functionErrorMessage(error, data, fallback) {
+  if (data?.error) return data.error;
+  if (error?.name === "FunctionsFetchError") {
+    return "সার্ভারে পৌঁছানো যায়নি। ফাংশন ডিপ্লয় আছে কি না এবং ALLOWED_ORIGINS-এ এই সাইটের ঠিকানা আছে কি না দেখুন।";
+  }
+  try {
+    const body = await error?.context?.json();
+    if (body?.error) return body.error;
+    if (body?.message) return `সার্ভার বলছে: ${body.message} (কোড ${error.context.status})`;
+  } catch (_) {}
+  return error?.context?.status ? `সার্ভার এরর (কোড ${error.context.status})।` : fallback;
+}
+
 export default function App() {
   const [session, setSession] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -387,9 +401,7 @@ export default function App() {
           body: { action: "signup", username: cleanUsername, display_name: displayName.trim() || cleanUsername, password },
         });
         if (error || !data?.success) {
-          let msg = data?.error;
-          try { msg = msg || (await error?.context?.json())?.error; } catch (_) {}
-          throw new Error(msg || error?.message || "অ্যাকাউন্ট খোলা যায়নি।");
+          throw new Error(await functionErrorMessage(error, data, "অ্যাকাউন্ট খোলা যায়নি।"));
         }
       }
 
@@ -409,9 +421,7 @@ export default function App() {
           body: { action: "login", username: cleanUsername, password },
         });
         if (loginError || !loginData?.session?.access_token || !loginData?.session?.refresh_token) {
-          let msg = loginData?.error;
-          try { msg = msg || (await loginError?.context?.json())?.error; } catch (_) {}
-          throw new Error(msg || "ইউজারনেম অথবা পাসওয়ার্ড ভুল।");
+          throw new Error(await functionErrorMessage(loginError, loginData, "ইউজারনেম অথবা পাসওয়ার্ড ভুল।"));
         }
         const { error: setSessionError } = await supabase.auth.setSession({
           access_token: loginData.session.access_token,
