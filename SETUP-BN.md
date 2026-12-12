@@ -29,3 +29,11 @@
 - ইমেইল verify করার পর লগইন হবে ইমেইল + একই পাসওয়ার্ড দিয়ে।
 
 নোট: এটি প্রাথমিক/ব্যক্তিগত পরীক্ষার জন্য। পাবলিকভাবে চালুর আগে signup rate-limit, account recovery এবং abuse protection যোগ করা প্রয়োজন।
+
+
+## v2 আপডেট (রিয়েল-টাইম, ইনস্টল বাটন, নিরাপত্তা)
+1. Supabase SQL Editor-এ `supabase/patch_v2_security_realtime.sql` একবার চালান (অন্যের মেসেজ বদলানোর ফাঁক বন্ধ + সাইন-আপ সীমার টেবিল)।
+2. `supabase/functions/username-auth/index.ts` (এখন শুধু সাইন-আপ) আবার ডিপ্লয় করুন, Verify JWT বন্ধ। Secrets: `SERVICE_ROLE_KEY` আর `ALLOWED_ORIGINS` = আপনার সাইটের ঠিকানা (যেমন `https://mychat.example.com`)।
+3. লগইন এখন সরাসরি অ্যাপ থেকে হয়: নাম অথবা ইমেইল + পাসওয়ার্ড। ইমেইল যোগ করার পর ইমেইল দিয়ে লগইন করতে হবে।
+4. ইমেইল যোগ কাজ করতে: Supabase-এ নিজের SMTP (যেমন Resend/Brevo) দিন, আর Auth সেটিংসে "Secure email change" বন্ধ করুন (নইলে পুরনো `.invalid` ঠিকানা থেকে কনফার্ম লাগবে)।
+5. ইনস্টল বাটন কাজ করতে সাইট HTTPS-এ থাকতে হবে। Chrome/Edge/Android-এ "📲 অ্যাপ ইনস্টল করুন" বাটন আসে; iPhone-এ Share > Add to Home Screen।
