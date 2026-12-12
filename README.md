@@ -1,59 +1,80 @@
-# MyChat — Multi-Friend + Temporary Username Accounts
+# MyChat — Smooth Multi-Friend Chat
 
-React + Vite chat app using Supabase Auth, Postgres RLS, and Realtime.
+React + Vite chat application using Supabase Auth, PostgreSQL RLS, Realtime and private Storage.
 
-## Temporary account flow
-- Sign up with a unique username, display name, and password (no email required).
-- Sign in on another device with the same username and password.
-- From **Settings**, add a real email address. Supabase sends a verification message.
-- After confirming the email, sign in with that email and the same password. Existing user ID, friends, and chats remain the same.
+## Features in this update
 
-Temporary usernames are converted to an internal Supabase Auth email (`username@mychat.invalid`). This is an internal login identifier only; it is not a mailbox. Once a real email is verified, the real email becomes the Supabase Auth login. The app accepts either username (before conversion) or email (after conversion).
+- Username + password signup and login (temporary internal Auth address).
+- Multiple separate one-to-one conversations per account.
+- Realtime messages, typing indicator, online presence and read receipts.
+- Sent / delivered / seen indicators.
+- Chat and message search.
+- Reply to a message and soft-delete your own message.
+- Failed text-message retry.
+- Image, video, audio and PDF attachments (up to 25 MB).
+- In-app voice recording and sending (browser microphone permission required).
+- Profile image upload and last-seen timestamp.
+- PWA install support retained.
 
-## 1. Supabase database
-If setting up a new project:
-1. Run `supabase/schema.sql` in Supabase SQL Editor.
-2. Run `supabase/multi_friend_migration.sql` to allow each user to have multiple separate one-to-one chats.
+## Supabase setup
 
-If the existing project already has the schema and Multi-Friend migration, do not rerun the base schema unnecessarily.
+For a brand-new Supabase project:
+1. Run `supabase/schema.sql` in SQL Editor.
+2. Run `supabase/upgrade_v3_smooth_chat.sql` in SQL Editor.
 
-## 2. Deploy the username account Edge Function
-The browser must never receive the Supabase service-role key. The Edge Function uses it only on the server to create an Auth user with a confirmed internal login identifier.
+For an existing project that already has the MyChat schema:
+1. Take a database backup first.
+2. Run only `supabase/upgrade_v3_smooth_chat.sql` once. It adds columns and policies; it does not delete existing chats or messages.
+
+The migration enables multiple independent conversations, adds message/media fields, configures the private `chat-media` bucket and creates the `signup_attempts` table required by the signup Edge Function.
+
+## Username Auth Edge Function
+
+Deploy `supabase/functions/username-auth/index.ts` as `username-auth`.
+
+Set these Edge Function secrets in Supabase:
+
+- `SERVICE_ROLE_KEY` — Supabase server-side secret/service role key. Never expose this in frontend variables or GitHub.
+- `ALLOWED_ORIGINS` — deployed site origin, e.g. `https://your-app.vercel.app`.
+
+The function expects Supabase's `SUPABASE_URL` environment variable, which Supabase provides to Edge Functions.
 
 With Supabase CLI:
+
 ```bash
-supabase secrets set SUPABASE_SERVICE_ROLE_KEY=YOUR_SERVICE_ROLE_KEY
 supabase functions deploy username-auth
+supabase secrets set SERVICE_ROLE_KEY=YOUR_SECRET_KEY ALLOWED_ORIGINS=https://your-app.vercel.app
 ```
-`SUPABASE_URL` is supplied automatically in the Supabase Edge Function environment. If it is not present in your project, set it as an Edge Function secret too.
 
-Function source:
-`supabase/functions/username-auth/index.ts`
+## Frontend environment
 
-You can also create an Edge Function named `username-auth` in the Supabase Dashboard and paste the contents of that file. Add `SUPABASE_SERVICE_ROLE_KEY` in the project's Edge Function secrets.
+Set in Vercel and local `.env`:
 
-## 3. Frontend environment
-`.env.example` contains only public browser settings:
 ```env
 VITE_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
-VITE_SUPABASE_ANON_KEY=YOUR_SUPABASE_ANON_OR_PUBLISHABLE_KEY
+VITE_SUPABASE_ANON_KEY=YOUR_SUPABASE_PUBLISHABLE_KEY
 ```
-Set the same two variables in Vercel. Never add the service-role key to `.env`, Vercel frontend variables, or GitHub.
 
-## 4. Email confirmation
-In Supabase **Authentication → URL Configuration**, set the deployed Vercel URL as the Site URL and add it to Redirect URLs. Configure SMTP for reliable email delivery. Email confirmation should be enabled for the real email upgrade flow.
+Use the Supabase publishable key (`sb_publishable_...`) or legacy anon key. Never use a service-role/secret key in a `VITE_` variable.
 
-## 5. Deploy frontend
+## Deploy
+
 ```bash
 npm install
 npm run dev
+npm run build
 ```
-Push the project to GitHub and deploy it on Vercel. Add the two public environment variables in Vercel and redeploy after changes.
 
-## Important security / rollout notes
-- The internal username login is intended for early/private testing. Before public launch, add signup rate limiting, abuse controls, and a username recovery flow.
-- Usernames are unique and restricted to 3–24 lowercase English letters, digits, and underscore.
-- The real email is verified through Supabase Auth. The user's Auth ID is unchanged, so existing profiles, memberships, and messages stay associated with the same account.
-- Never expose the service-role key in client code.
-- Review RLS policies and test with two or more accounts before inviting real users.
-- This app is not end-to-end encrypted.
+Push to GitHub and redeploy on Vercel after updating environment variables.
+
+## Email upgrade note
+
+The current email upgrade calls Supabase Auth `updateUser({ email })`. Once the email change is confirmed, Supabase Auth uses the real email as the login identifier; the old `username@mychat.invalid` login alias may no longer work. After email confirmation, test login with the verified email and same password. Preserving both username and email as independent login aliases requires a separate secure account-linking/auth flow and is not claimed as complete here.
+
+## Security and limitations
+
+- This app is not end-to-end encrypted. Messages and media are protected by Supabase Auth, RLS and private Storage policies, but the Supabase project owner/admin can access project data.
+- Storage uses a private bucket and signed URLs. Signed media links are time-limited; reopening the chat refreshes them.
+- Upload limit is 25 MB per media/file and 5 MB for profile images.
+- Voice recording depends on browser support and microphone permission; the site must use HTTPS.
+- Test with at least two separate accounts and devices before public release. Verify multi-friend invites, message delivery/read status, media access, profile photo access, reconnect behavior and email confirmation.

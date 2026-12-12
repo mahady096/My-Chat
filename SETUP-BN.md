@@ -1,39 +1,59 @@
-# MyChat আপডেট — সেটআপ নির্দেশনা
+# MyChat উন্নত সংস্করণ — সেটআপ
 
-## এই আপডেটে কী আছে
-- ইমেইল ছাড়াই নাম/ইউজারনেম ও পাসওয়ার্ড দিয়ে অস্থায়ী অ্যাকাউন্ট।
-- অন্য ডিভাইসে একই ইউজারনেম ও পাসওয়ার্ড দিয়ে লগইন।
-- Settings থেকে ইমেইল যোগ করে Supabase verification।
-- ইমেইল নিশ্চিত হওয়ার পর একই অ্যাকাউন্টে ইমেইল + আগের পাসওয়ার্ড দিয়ে লগইন।
-- আগের profile ID, বন্ধু এবং মেসেজ অপরিবর্তিত থাকে।
-- Multi-Friend migration আগের মতোই রাখা হয়েছে।
+## ১) গুরুত্বপূর্ণ: Supabase SQL Migration
 
-## Supabase-এ একবার যা করতে হবে
-1. এই ZIP-এর `supabase/functions/username-auth/index.ts` ফাইলের কোড দিয়ে Supabase Dashboard → Edge Functions-এ `username-auth` নামে Function তৈরি/আপডেট করো।
-2. Supabase Project Settings → Edge Functions → Secrets-এ `SUPABASE_SERVICE_ROLE_KEY` নামে Secret যোগ করো। Value হবে Project Settings → API থেকে পাওয়া `service_role` secret key।
-3. `service_role` key কখনো GitHub, `.env`, Vercel frontend environment বা React কোডে দেবে না।
-4. `supabase/config.toml`-এ `username-auth` Function-এর `verify_jwt = false` সেটিং আছে। CLI দিয়ে deploy করলে এই config ব্যবহার হবে।
-5. Authentication → URL Configuration-এ Vercel URL Site URL এবং Redirect URL হিসেবে যোগ করো।
-6. Settings থেকে ইমেইল verify করতে Supabase Auth email confirmation চালু ও SMTP ঠিকভাবে configure করো।
+আগের ব্যবহারকারীর অ্যাকাউন্ট, চ্যাট বা মেসেজ মুছবে না। Supabase Dashboard → SQL Editor → New query খুলে `supabase/upgrade_v3_smooth_chat.sql`-এর সম্পূর্ণ SQL একবার চালাও। এটি Multi-Friend chat, media storage bucket, reply ও delete কলাম এবং সীমিত RLS policy যোগ করে।
 
-## GitHub / Vercel
-1. ZIP extract করে আগের MyChat GitHub repository-তে ফাইলগুলো আপডেট করো।
-2. `.env.example` নয়, Vercel-এর Environment Variables-এ আগের public `VITE_SUPABASE_URL` এবং `VITE_SUPABASE_ANON_KEY` রাখবে।
-3. `service_role` key Vercel frontend environment-এ যোগ করবে না।
-4. Vercel-এ নতুন deployment করো।
+## ২) Edge Function Secret
 
-## অ্যাকাউন্ট ব্যবহার
-- Sign Up-এ প্রদর্শনের নাম, ইউনিক ইউজারনেম এবং পাসওয়ার্ড দিতে হবে।
-- ইউজারনেম ৩-২৪ অক্ষরের ইংরেজি ছোট হাতের অক্ষর, সংখ্যা বা underscore (`_`) দিয়ে হবে।
-- অস্থায়ী অ্যাকাউন্টে লগইন হবে ইউজারনেম + পাসওয়ার্ড দিয়ে।
-- ইমেইল verify করার পর লগইন হবে ইমেইল + একই পাসওয়ার্ড দিয়ে।
+Supabase → Edge Functions → Secrets-এ এই নাম ব্যবহার করো:
 
-নোট: এটি প্রাথমিক/ব্যক্তিগত পরীক্ষার জন্য। পাবলিকভাবে চালুর আগে signup rate-limit, account recovery এবং abuse protection যোগ করা প্রয়োজন।
+- `SERVICE_ROLE_KEY` = Supabase Secret key (`sb_secret_...` / service role secret)
+- `ALLOWED_ORIGINS` = `https://chat-cyan-eight.vercel.app` (তোমার বর্তমান Vercel domain আলাদা হলে সেটি বসাও)
 
+কোনো Secret key Vercel-এর `VITE_` variable-এ বা GitHub-এ দেবে না।
 
-## v2 আপডেট (রিয়েল-টাইম, ইনস্টল বাটন, নিরাপত্তা)
-1. Supabase SQL Editor-এ `supabase/patch_v2_security_realtime.sql` একবার চালান (অন্যের মেসেজ বদলানোর ফাঁক বন্ধ + সাইন-আপ সীমার টেবিল)।
-2. `supabase/functions/username-auth/index.ts` (এখন শুধু সাইন-আপ) আবার ডিপ্লয় করুন, Verify JWT বন্ধ। Secrets: `SERVICE_ROLE_KEY` আর `ALLOWED_ORIGINS` = আপনার সাইটের ঠিকানা (যেমন `https://mychat.example.com`)।
-3. লগইন এখন সরাসরি অ্যাপ থেকে হয়: নাম অথবা ইমেইল + পাসওয়ার্ড। ইমেইল যোগ করার পর ইমেইল দিয়ে লগইন করতে হবে।
-4. ইমেইল যোগ কাজ করতে: Supabase-এ নিজের SMTP (যেমন Resend/Brevo) দিন, আর Auth সেটিংসে "Secure email change" বন্ধ করুন (নইলে পুরনো `.invalid` ঠিকানা থেকে কনফার্ম লাগবে)।
-5. ইনস্টল বাটন কাজ করতে সাইট HTTPS-এ থাকতে হবে। Chrome/Edge/Android-এ "📲 অ্যাপ ইনস্টল করুন" বাটন আসে; iPhone-এ Share > Add to Home Screen।
+## ৩) Edge Function deploy
+
+`supabase/functions/username-auth/index.ts` ফাইলের কোড Supabase Edge Function `username-auth`-এ deploy করো। Supabase CLI ব্যবহার করলে:
+
+```bash
+supabase functions deploy username-auth
+```
+
+## ৪) Vercel Environment Variables
+
+- `VITE_SUPABASE_URL` = Supabase Project URL
+- `VITE_SUPABASE_ANON_KEY` = Supabase Publishable key (`sb_publishable_...`)
+- `VITE_ENABLE_EMAIL` = `true` (এই সংস্করণের কোডে এটি ব্যবহার করা হয় না; চাইলে বাদ দিতে পারো)
+
+Environment Variables পরিবর্তনের পর Redeploy করো।
+
+## ৫) নতুন ফিচার
+
+- আলাদা বন্ধুদের সঙ্গে আলাদা one-to-one chat (Multi-Friend)
+- Chat list ও message search
+- Optimistic text send, failed message retry
+- Reply to message ও নিজের message soft-delete
+- Private storage-এ ছবি, ভিডিও, অডিও/PDF attachment
+- ভয়েস রেকর্ড করে পাঠানো (HTTPS ও microphone permission দরকার)
+- প্রোফাইল ছবির আপলোড (private storage)
+- Typing indicator, presence/online, read receipt, reconnect-এ message refresh
+
+## ৬) সীমাবদ্ধতা ও পরীক্ষা
+
+- এটি end-to-end encrypted নয়; Supabase project ও database access policy-র ওপর নির্ভর করে। তাই UI-তে E2E encryption দাবি করা যাবে না।
+- Media file size limit 25 MB; profile image 5 MB.
+- ভয়েস রেকর্ডিং browser/device support-এর ওপর নির্ভরশীল।
+- Supabase Auth-এর ইমেইল পরিবর্তন সম্পন্ন হলে `@mychat.invalid` username alias বদলে যেতে পারে; তাই email upgrade-এর পর username দিয়ে login পুনরায় পরীক্ষা করো। স্থায়ী username + verified email একসঙ্গে নিশ্চিত করতে আলাদা verified-email linking flow দরকার।
+- Email verification, media permissions, read receipts, multi-device login, PWA install এবং network reconnect—দুটি আলাদা account/device দিয়ে বাস্তবে পরীক্ষা করো।
+- SQL migration চালানোর আগে Supabase database backup নেওয়া উত্তম।
+
+## Verified Email-এর পরও Username Login
+
+1. Supabase SQL Editor-এ `supabase/username_login_compat.sql` একবার Run করুন।
+2. Edge Function `username-auth` পুনরায় Deploy করুন।
+3. Edge Function Secrets-এ `SERVICE_ROLE_KEY` থাকতে হবে। Supabase `apikey` request header থেকেই Publishable/Anon key নেওয়া হবে। `ALLOWED_ORIGINS`-এ আপনার Vercel domain দিন।
+4. App-এ Username + Password দিয়ে লগইন করুন। ইমেইল ভেরিফাই করে Auth email বদলালেও `profiles.username` অপরিবর্তিত থাকবে, তাই Username Login কাজ করবে। Verified Email দিয়েও Login করা যাবে।
+
+**নিরাপত্তা:** `SERVICE_ROLE_KEY` কখনো Vercel-এর `VITE_` ভেরিয়েবল, frontend code বা GitHub-এ রাখবেন না; এটি শুধু Supabase Edge Function Secret-এ থাকবে।
