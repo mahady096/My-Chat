@@ -1,4 +1,4 @@
--- Run once in Supabase > SQL Editor (after schema.sql / multi_friend_migration.sql).
+-- Legacy hardening patch. New installs should use schema.sql + upgrade_v3_smooth_chat.sql.
 
 -- 1) A chat member could rewrite ANY column of ANY message. Allow changing only read_at, and only on the other person's messages.
 revoke update on public.messages from authenticated;

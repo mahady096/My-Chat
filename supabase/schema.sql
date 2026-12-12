@@ -5,6 +5,8 @@ create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   display_name text not null default 'MyChat User',
   avatar_url text,
+  avatar_path text,
+  last_seen_at timestamptz,
   created_at timestamptz not null default now()
 );
 
@@ -37,7 +39,13 @@ create table if not exists public.messages (
   sender_id uuid not null references public.profiles(id) on delete cascade,
   body text not null check (char_length(body) between 1 and 10000),
   created_at timestamptz not null default now(),
-  read_at timestamptz
+  delivered_at timestamptz,
+  read_at timestamptz,
+  media_path text,
+  media_type text,
+  file_name text,
+  reply_to uuid references public.messages(id) on delete set null,
+  deleted_at timestamptz
 );
 
 create index if not exists messages_conversation_created_idx
@@ -64,17 +72,11 @@ for each row execute procedure public.handle_new_user();
 create or replace function public.create_chat_invite()
 returns text language plpgsql security definer set search_path = public
 as $$
-declare
-  v_code text;
-  v_count integer;
+declare v_code text;
 begin
   if auth.uid() is null then raise exception 'Please log in first'; end if;
-  select count(*) into v_count
-    from public.conversation_members where user_id = auth.uid();
-  if v_count > 0 then raise exception 'You are already connected to a chat'; end if;
-
   loop
-    v_code := upper(substr(encode(gen_random_bytes(8), 'hex'), 1, 8));
+    v_code := upper(substr(encode(extensions.gen_random_bytes(8), 'hex'), 1, 8));
     exit when not exists(select 1 from public.chat_invites where code = v_code);
   end loop;
   insert into public.chat_invites(code, inviter_id) values(v_code, auth.uid());
@@ -82,28 +84,17 @@ begin
 end;
 $$;
 
--- Atomically consume invite and create a two-person conversation.
 create or replace function public.accept_chat_invite(p_code text)
 returns uuid language plpgsql security definer set search_path = public
 as $$
-declare
-  v_invite public.chat_invites%rowtype;
-  v_conversation uuid;
-  v_count integer;
+declare v_invite public.chat_invites%rowtype; v_conversation uuid;
 begin
   if auth.uid() is null then raise exception 'Please log in first'; end if;
-  select count(*) into v_count from public.conversation_members where user_id = auth.uid();
-  if v_count > 0 then raise exception 'You are already connected to a chat'; end if;
-
   select * into v_invite from public.chat_invites
   where code = upper(trim(p_code)) and accepted_by is null and expires_at > now()
   for update;
   if not found then raise exception 'Invalid, expired, or already used invite code'; end if;
   if v_invite.inviter_id = auth.uid() then raise exception 'You cannot accept your own invite'; end if;
-
-  select count(*) into v_count from public.conversation_members where user_id = v_invite.inviter_id;
-  if v_count > 0 then raise exception 'The inviter is already connected to another chat'; end if;
-
   insert into public.conversations default values returning id into v_conversation;
   insert into public.conversation_members(conversation_id,user_id)
     values(v_conversation,v_invite.inviter_id),(v_conversation,auth.uid());
@@ -172,15 +163,22 @@ for insert to authenticated with check (
 );
 create policy "recipient can mark message read" on public.messages
 for update to authenticated using (
-  public.is_conversation_member(conversation_id)
+  public.is_conversation_member(conversation_id) and sender_id <> auth.uid()
 ) with check (
-  public.is_conversation_member(conversation_id)
+  public.is_conversation_member(conversation_id) and sender_id <> auth.uid()
+);
+create policy "sender can soft delete own message" on public.messages
+for update to authenticated using (
+  public.is_conversation_member(conversation_id) and sender_id = auth.uid()
+) with check (
+  public.is_conversation_member(conversation_id) and sender_id = auth.uid() and deleted_at is not null
 );
 
 grant usage on schema public to authenticated;
 grant select, insert, update on public.profiles to authenticated;
 grant select on public.conversations, public.conversation_members, public.chat_invites to authenticated;
-grant select, insert, update on public.messages to authenticated;
+grant select, insert on public.messages to authenticated;
+grant update (read_at, delivered_at, deleted_at) on public.messages to authenticated;
 grant execute on function public.is_conversation_member(uuid) to authenticated;
 grant execute on function public.shares_chat_with(uuid) to authenticated;
 grant execute on function public.create_chat_invite() to authenticated;
@@ -189,6 +187,7 @@ grant execute on function public.accept_chat_invite(text) to authenticated;
 -- Enable Realtime for live messages and read receipts.
 do $$ begin
   alter publication supabase_realtime add table public.messages;
+  alter publication supabase_realtime add table public.profiles;
 exception when duplicate_object then null;
 when undefined_object then null;
 end $$;
