@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   MessageCircle, Send, LogOut, UserPlus, Search,
   MoreVertical, Paperclip, Check, CheckCheck,
-  ArrowLeft, Copy, Plus, LockKeyhole, Settings, Mail
+  ArrowLeft, Copy, Plus, LockKeyhole, Settings, Mail, Image as ImageIcon, Mic, Square, Trash2, Reply, X
 } from "lucide-react";
 import { supabase } from "./supabase";
 
@@ -40,6 +40,16 @@ export default function App() {
   const [messages, setMessages] = useState([]);
 
   const [draft, setDraft] = useState("");
+  const [chatSearch, setChatSearch] = useState("");
+  const [messageSearch, setMessageSearch] = useState("");
+  const [replyTo, setReplyTo] = useState(null);
+  const [recording, setRecording] = useState(false);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const fileInputRef = useRef(null);
+  const avatarInputRef = useRef(null);
   const [inviteCode, setInviteCode] = useState("");
   const [partnerCode, setPartnerCode] = useState("");
   const [showInvite, setShowInvite] = useState(false);
@@ -96,6 +106,20 @@ export default function App() {
     loadProfileAndChats();
   }, [session?.user?.id]);
 
+  // Update last-seen timestamp while the app is active.
+  useEffect(() => {
+    if (!session?.user?.id) return;
+    const updateLastSeen = () => {
+      if (document.visibilityState === "visible") {
+        supabase.from("profiles").update({ last_seen_at: new Date().toISOString() }).eq("id", session.user.id);
+      }
+    };
+    updateLastSeen();
+    const timer = window.setInterval(updateLastSeen, 60000);
+    document.addEventListener("visibilitychange", updateLastSeen);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", updateLastSeen); };
+  }, [session?.user?.id]);
+
   async function loadProfileAndChats() {
     if (!session?.user) return;
 
@@ -133,7 +157,12 @@ export default function App() {
 
       setProfile(created);
     } else {
-      setProfile(p);
+      let profileData = p;
+      if (p.avatar_path) {
+        const { data: signed } = await supabase.storage.from("chat-media").createSignedUrl(p.avatar_path, 3600);
+        profileData = { ...p, avatar_url: signed?.signedUrl || null };
+      }
+      setProfile(profileData);
     }
 
     await loadChats();
@@ -154,7 +183,9 @@ export default function App() {
             profiles (
               id,
               display_name,
-              avatar_url
+              avatar_url,
+              avatar_path,
+              last_seen_at
             )
           )
         )
@@ -166,27 +197,22 @@ export default function App() {
       return;
     }
 
-    const mapped = (data || [])
-      .map((row) => {
+    const mapped = await Promise.all((data || [])
+      .map(async (row) => {
         const c = row.conversations;
 
         const members = Array.isArray(c?.conversation_members)
           ? c.conversation_members
           : [];
 
-        const other = members.find(
-          (m) => m.user_id !== session.user.id
-        )?.profiles;
-
-        return c
-          ? {
-              id: c.id,
-              other: other || { display_name: "MyChat User" },
-              created_at: c.created_at,
-            }
-          : null;
+        let other = members.find((m) => m.user_id !== session.user.id)?.profiles;
+        if (other?.avatar_path) {
+          const { data: signed } = await supabase.storage.from("chat-media").createSignedUrl(other.avatar_path, 3600);
+          other = { ...other, avatar_url: signed?.signedUrl || null };
+        }
+        return c ? { id: c.id, other: other || { display_name: "MyChat User" }, created_at: c.created_at } : null;
       })
-      .filter(Boolean);
+    ).then((items) => items.filter(Boolean));
 
     setChats(mapped);
 
@@ -223,11 +249,17 @@ export default function App() {
         return;
       }
 
-      setMessages((data || []).slice().reverse());   // newest 100, oldest first
+      const ordered = (data || []).slice().reverse();
+      const enriched = await Promise.all(ordered.map(async (message) => {
+        if (!message.media_path) return message;
+        const { data: signed } = await supabase.storage.from("chat-media").createSignedUrl(message.media_path, 3600);
+        return { ...message, media_url: signed?.signedUrl || null };
+      }));
+      setMessages(enriched); // newest 100, oldest first
 
       await supabase
         .from("messages")
-        .update({ read_at: new Date().toISOString() })
+        .update({ delivered_at: new Date().toISOString(), read_at: new Date().toISOString() })
         .eq("conversation_id", activeChat.id)
         .neq("sender_id", session.user.id)
         .is("read_at", null);
@@ -249,18 +281,21 @@ export default function App() {
           table: "messages",
           filter: `conversation_id=eq.${activeChat.id}`,
         },
-        (payload) => {
-          setMessages((prev) =>
-            prev.some((m) => m.id === payload.new.id)
-              ? prev.map((m) => (m.id === payload.new.id ? payload.new : m))
-              : [...prev, payload.new]
-          );
+        async (payload) => {
+          let incoming = payload.new;
+          if (incoming.media_path) {
+            const { data: signed } = await supabase.storage.from("chat-media").createSignedUrl(incoming.media_path, 3600);
+            incoming = { ...incoming, media_url: signed?.signedUrl || null };
+          }
+          setMessages((prev) => prev.some((m) => m.id === incoming.id)
+            ? prev.map((m) => m.id === incoming.id ? incoming : m)
+            : [...prev, incoming]);
 
-          if (payload.new.sender_id !== session.user.id) {
+          if (incoming.sender_id !== session.user.id) {
             supabase
               .from("messages")
-              .update({ read_at: new Date().toISOString() })
-              .eq("id", payload.new.id);
+              .update({ delivered_at: new Date().toISOString(), read_at: new Date().toISOString() })
+              .eq("id", incoming.id);
           }
         }
       )
@@ -278,6 +313,14 @@ export default function App() {
               m.id === payload.new.id ? payload.new : m
             )
           );
+        }
+      )
+      .on(
+        "postgres_changes",
+        { event: "UPDATE", schema: "public", table: "profiles", filter: `id=eq.${activeChat.other.id}` },
+        (payload) => {
+          setActiveChat((current) => current ? { ...current, other: { ...current.other, last_seen_at: payload.new.last_seen_at } } : current);
+          setChats((prev) => prev.map((chat) => chat.id === activeChat.id ? { ...chat, other: { ...chat.other, last_seen_at: payload.new.last_seen_at } } : chat));
         }
       )
       .on("presence", { event: "sync" }, () => {
@@ -350,20 +393,38 @@ export default function App() {
         }
       }
 
-      // Log in straight from the phone: Supabase then rate-limits each person by their own IP.
-      const { error: sessionError } = await supabase.auth.signInWithPassword({
-        email: isEmail ? cleanUsername : `${cleanUsername}@mychat.invalid`,
-        password,
-      });
-      if (sessionError) {
-        throw new Error(sessionError.status === 429 ? "অনেকবার চেষ্টা হয়েছে, কিছুক্ষণ পরে আবার চেষ্টা করুন।" : "নাম/ইমেইল অথবা পাসওয়ার্ড ভুল।");
+      // Email logins use Supabase Auth directly. Username logins resolve the
+      // current Auth email server-side, so username continues working after
+      // the account email is verified and changed.
+      if (isEmail) {
+        const { error: sessionError } = await supabase.auth.signInWithPassword({
+          email: cleanUsername,
+          password,
+        });
+        if (sessionError) {
+          throw new Error(sessionError.status === 429 ? "অনেকবার চেষ্টা হয়েছে, কিছুক্ষণ পরে আবার চেষ্টা করুন।" : "ইমেইল অথবা পাসওয়ার্ড ভুল।");
+        }
+      } else {
+        const { data: loginData, error: loginError } = await supabase.functions.invoke("username-auth", {
+          body: { action: "login", username: cleanUsername, password },
+        });
+        if (loginError || !loginData?.session?.access_token || !loginData?.session?.refresh_token) {
+          let msg = loginData?.error;
+          try { msg = msg || (await loginError?.context?.json())?.error; } catch (_) {}
+          throw new Error(msg || "ইউজারনেম অথবা পাসওয়ার্ড ভুল।");
+        }
+        const { error: setSessionError } = await supabase.auth.setSession({
+          access_token: loginData.session.access_token,
+          refresh_token: loginData.session.refresh_token,
+        });
+        if (setSessionError) throw setSessionError;
       }
 
       setPassword("");
       setUsername(cleanUsername);
 
       setNotice(
-        action === "signup"
+        authMode === "signup"
           ? "অ্যাকাউন্ট তৈরি হয়েছে। MyChat-এ স্বাগতম!"
           : "সফলভাবে লগইন হয়েছে।"
       );
@@ -457,7 +518,9 @@ export default function App() {
               user_id,
               profiles (
                 display_name,
-                avatar_url
+                avatar_url,
+                avatar_path,
+                last_seen_at
               )
             )
           `)
@@ -468,9 +531,11 @@ export default function App() {
 
       const members = row.conversation_members || [];
 
-      const other = members.find(
-        (m) => m.user_id !== session.user.id
-      )?.profiles;
+      let other = members.find((m) => m.user_id !== session.user.id)?.profiles;
+      if (other?.avatar_path) {
+        const { data: signed } = await supabase.storage.from("chat-media").createSignedUrl(other.avatar_path, 3600);
+        other = { ...other, avatar_url: signed?.signedUrl || null };
+      }
 
       const chat = {
         id: row.id,
@@ -495,39 +560,97 @@ export default function App() {
     }
   }
 
-  // Send message
+  // Optimistic text sending with a retry state.
   async function sendMessage(e) {
     e.preventDefault();
-
     const body = draft.trim();
-
     if (!body || !activeChat || !session) return;
-
     setDraft("");
-
-    // Show the message instantly; the client-made id lets the realtime echo replace it.
     const id = crypto.randomUUID();
-    setMessages((prev) => [
-      ...prev,
-      { id, conversation_id: activeChat.id, sender_id: session.user.id, body, created_at: new Date().toISOString(), read_at: null, pending: true },
-    ]);
-
-    const { error } = await supabase
-      .from("messages")
-      .insert({
-        id,
-        conversation_id: activeChat.id,
-        sender_id: session.user.id,
-        body,
-      });
-
+    const optimistic = { id, conversation_id: activeChat.id, sender_id: session.user.id, body,
+      created_at: new Date().toISOString(), read_at: null, pending: true,
+      reply_to: replyTo?.id || null, reply_preview: replyTo?.body || null };
+    setMessages((prev) => [...prev, optimistic]);
+    setReplyTo(null);
+    const { error } = await supabase.from("messages").insert({ id, conversation_id: activeChat.id,
+      sender_id: session.user.id, body, reply_to: optimistic.reply_to });
     if (error) {
-      setMessages((prev) => prev.filter((m) => m.id !== id));
-      setDraft(body);
-      setNotice(error.message);
-    } else {
-      setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, pending: false } : m)));
+      setMessages((prev) => prev.map((m) => m.id === id ? { ...m, pending: false, failed: true } : m));
+      setNotice("মেসেজ পাঠানো যায়নি। আবার পাঠান চাপুন।");
+    } else setMessages((prev) => prev.map((m) => m.id === id ? { ...m, pending: false } : m));
+  }
+
+  async function retryMessage(message) {
+    setMessages((prev) => prev.map((m) => m.id === message.id ? { ...m, pending: true, failed: false } : m));
+    const { error } = await supabase.from("messages").insert({ id: message.id, conversation_id: message.conversation_id,
+      sender_id: session.user.id, body: message.body, reply_to: message.reply_to || null });
+    setMessages((prev) => prev.map((m) => m.id === message.id ? { ...m, pending: false, failed: !!error } : m));
+    if (error) setNotice(error.message);
+  }
+
+  async function uploadAndSend(file, voice = false) {
+    if (!file || !activeChat || !session) return;
+    setMediaBusy(true);
+    try {
+      const supported = file.type.startsWith("image/") || file.type.startsWith("video/") || file.type.startsWith("audio/") || file.type === "application/pdf";
+      if (!supported) throw new Error("শুধু ছবি, ভিডিও, অডিও বা PDF পাঠানো যাবে।");
+      if (file.size > 25 * 1024 * 1024) throw new Error("ফাইল সর্বোচ্চ ২৫ MB হতে পারবে।");
+      const ext = (file.name?.split(".").pop() || file.type.split("/")[1] || "bin").replace(/[^a-z0-9]/gi, "").slice(0, 8);
+      const path = `${activeChat.id}/${session.user.id}/${crypto.randomUUID()}.${ext}`;
+      const { error: uploadError } = await supabase.storage.from("chat-media").upload(path, file, { contentType: file.type, upsert: false });
+      if (uploadError) throw uploadError;
+      const { data: row, error } = await supabase.from("messages").insert({ conversation_id: activeChat.id,
+        sender_id: session.user.id, body: voice ? "ভয়েস মেসেজ" : (file.name || "মিডিয়া"),
+        media_path: path, media_type: file.type, file_name: file.name || "voice-message.webm" }).select().single();
+      if (error) { await supabase.storage.from("chat-media").remove([path]); throw error; }
+      const { data: signed } = await supabase.storage.from("chat-media").createSignedUrl(path, 3600);
+      setMessages((prev) => prev.some((m) => m.id === row.id) ? prev : [...prev, { ...row, media_url: signed?.signedUrl || null }]);
+    } catch (err) { setNotice(err.message || "ফাইল পাঠানো যায়নি।"); }
+    finally { setMediaBusy(false); }
+  }
+
+  async function startVoiceRecording() {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { setNotice("এই ব্রাউজারে ভয়েস রেকর্ডিং সমর্থিত নয়।"); return; }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (event) => { if (event.data.size) audioChunksRef.current.push(event.data); };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (blob.size) await uploadAndSend(new File([blob], "voice-message.webm", { type: blob.type }), true);
+      };
+      mediaRecorderRef.current = recorder; recorder.start(); setRecording(true);
+    } catch (err) { setNotice("মাইক্রোফোনের অনুমতি দিন। " + (err.message || "")); }
+  }
+  function stopVoiceRecording() { if (mediaRecorderRef.current?.state === "recording") mediaRecorderRef.current.stop(); setRecording(false); }
+
+  async function deleteMessage(message) {
+    if (message.sender_id !== session.user.id || message.pending || message.failed) return;
+    const { error } = await supabase.from("messages").update({ deleted_at: new Date().toISOString() }).eq("id", message.id);
+    if (error) setNotice(error.message);
+    else {
+      if (message.media_path) await supabase.storage.from("chat-media").remove([message.media_path]);
+      setMessages((prev) => prev.map((m) => m.id === message.id ? { ...m, deleted_at: new Date().toISOString(), body: "এই মেসেজটি মুছে ফেলা হয়েছে।", media_url: null } : m));
     }
+  }
+
+  async function uploadAvatar(file) {
+    if (!file || !session) return;
+    setAvatarBusy(true);
+    try {
+      if (!file.type.startsWith("image/") || file.size > 5 * 1024 * 1024) throw new Error("৫ MB-এর মধ্যে ছবি নির্বাচন করুন।");
+      const ext = file.name.split(".").pop().replace(/[^a-z0-9]/gi, "").slice(0, 8) || "jpg";
+      const path = `avatars/${session.user.id}/${Date.now()}.${ext}`;
+      const { error: upErr } = await supabase.storage.from("chat-media").upload(path, file, { upsert: true, contentType: file.type });
+      if (upErr) throw upErr;
+      const { data: signed } = await supabase.storage.from("chat-media").createSignedUrl(path, 3600);
+      const { data, error } = await supabase.from("profiles").update({ avatar_path: path }).eq("id", session.user.id).select().single();
+      if (error) throw error;
+      setProfile({ ...data, avatar_url: signed?.signedUrl || null }); setNotice("প্রোফাইল ছবি আপডেট হয়েছে।");
+    } catch (err) { setNotice(err.message); }
+    finally { setAvatarBusy(false); }
   }
 
   // Typing indicator
@@ -743,13 +866,13 @@ export default function App() {
 
         <div className="profile-strip">
           <div className="avatar">
-            {initials(profile?.display_name || "M")}
+            {profile?.avatar_url ? <img src={profile.avatar_url} alt="প্রোফাইল" /> : initials(profile?.display_name || "M")}
           </div>
 
           <div>
             <b>{profile?.display_name || "MyChat User"}</b>
             <small>
-              {session.user.email?.endsWith(
+            {session.user.email?.endsWith(
                 "@mychat.invalid"
               )
                 ? "অস্থায়ী অ্যাকাউন্ট"
@@ -760,7 +883,7 @@ export default function App() {
 
         <div className="search-box">
           <Search size={17} />
-          <span>চ্যাট খুঁজুন</span>
+          <input placeholder="চ্যাট খুঁজুন..." value={chatSearch} onChange={(e) => setChatSearch(e.target.value)} />
         </div>
 
         <div className="section-label">চ্যাট</div>
@@ -775,7 +898,7 @@ export default function App() {
             </p>
           </div>
         ) : (
-          chats.map((chat) => (
+          chats.filter((chat) => (chat.other.display_name || "").toLowerCase().includes(chatSearch.toLowerCase())).map((chat) => (
             <button
               key={chat.id}
               className={`chat-row ${
@@ -784,7 +907,7 @@ export default function App() {
               onClick={() => setActiveChat(chat)}
             >
               <div className="avatar">
-                {initials(chat.other.display_name)}
+                {chat.other.avatar_url ? <img src={chat.other.avatar_url} alt="বন্ধুর প্রোফাইল" /> : initials(chat.other.display_name)}
               </div>
 
               <div className="chat-row-text">
@@ -822,7 +945,7 @@ export default function App() {
               </button>
 
               <div className="avatar">
-                {initials(activeChat.other.display_name)}
+                {activeChat.other.avatar_url ? <img src={activeChat.other.avatar_url} alt="বন্ধুর প্রোফাইল" /> : initials(activeChat.other.display_name)}
               </div>
 
               <div className="chat-title">
@@ -832,13 +955,14 @@ export default function App() {
                     ? "টাইপ করছেন..."
                     : online
                     ? "অনলাইন"
-                    : "ব্যক্তিগত চ্যাট"}
+                    : activeChat.other.last_seen_at
+                    ? `শেষ দেখা: ${shortTime(activeChat.other.last_seen_at)}`
+                    : "অফলাইন"}
                 </small>
               </div>
 
-              <button className="icon-btn">
-                <MoreVertical />
-              </button>
+              <input className="message-search" placeholder="মেসেজ খুঁজুন" value={messageSearch} onChange={(e) => setMessageSearch(e.target.value)} />
+              <button className="icon-btn" type="button" onClick={() => setMessageSearch("")} title="সার্চ মুছুন"><X size={18}/></button>
             </header>
 
             <div className="messages-area">
@@ -847,31 +971,20 @@ export default function App() {
                 এই কথোপকথনটি শুধু এই চ্যাটের সদস্যদের জন্য।
               </div>
 
-              {messages.map((m) => (
-                <div
-                  key={m.id}
-                  className={`message ${
-                    m.sender_id === session.user.id
-                      ? "mine"
-                      : "theirs"
-                  }`}
-                >
+              {messages.filter((m) => !messageSearch || (m.body || "").toLowerCase().includes(messageSearch.toLowerCase())).map((m) => (
+                <div key={m.id} className={`message ${m.sender_id === session.user.id ? "mine" : "theirs"}`}>
                   <div className="bubble">
-                    {m.body}
-
-                    <div className="message-meta">
-                      <span>{shortTime(m.created_at)}</span>
-
-                      {m.sender_id === session.user.id &&
-                        (m.read_at ? (
-                          <CheckCheck
-                            size={15}
-                            className="seen"
-                          />
-                        ) : (
-                          <Check size={15} />
-                        ))}
+                    {m.deleted_at ? <i>এই মেসেজটি মুছে ফেলা হয়েছে।</i> : <>
+                      {m.reply_to && <div className="reply-preview">{m.reply_preview || "আগের মেসেজের উত্তর"}</div>}
+                      {m.media_url && (m.media_type?.startsWith("image/") ? <a href={m.media_url} target="_blank" rel="noreferrer"><img className="chat-image" src={m.media_url} alt="চ্যাটের ছবি" /></a> : m.media_type?.startsWith("video/") ? <video className="chat-video" controls src={m.media_url} /> : m.media_type?.startsWith("audio/") ? <audio controls src={m.media_url} /> : <a href={m.media_url} target="_blank" rel="noreferrer">{m.file_name || "ফাইল দেখুন"}</a>)}
+                      {(!m.media_url || !m.media_type?.startsWith("image/") && !m.media_type?.startsWith("video/") && !m.media_type?.startsWith("audio/")) && <div>{m.body}</div>}
+                    </>}
+                    <div className="message-actions">
+                      <button type="button" title="রিপ্লাই" onClick={() => setReplyTo(m)}><Reply size={13}/></button>
+                      {m.sender_id === session.user.id && !m.deleted_at && !m.pending && <button type="button" title="মুছে ফেলুন" onClick={() => deleteMessage(m)}><Trash2 size={13}/></button>}
                     </div>
+                    {m.failed && <button className="retry-btn" type="button" onClick={() => retryMessage(m)}>আবার পাঠান</button>}
+                    <div className="message-meta"><span>{shortTime(m.created_at)}</span>{m.pending ? <span>পাঠানো হচ্ছে…</span> : m.failed ? <span>ব্যর্থ</span> : m.sender_id === session.user.id && (m.read_at ? <CheckCheck size={15} className="seen"/> : m.delivered_at ? <CheckCheck size={15}/> : <Check size={15}/>)}</div>
                   </div>
                 </div>
               ))}
@@ -885,17 +998,11 @@ export default function App() {
               <div ref={bottomRef} />
             </div>
 
-            <form
-              className="composer"
-              onSubmit={sendMessage}
-            >
-              <button
-                type="button"
-                className="icon-btn"
-                title="ফাইল পাঠানো (পরবর্তী ধাপে)"
-              >
-                <Paperclip />
-              </button>
+            {replyTo && <div className="reply-bar"><span>রিপ্লাই: {(replyTo.body || "মিডিয়া").slice(0, 80)}</span><button type="button" onClick={() => setReplyTo(null)}><X size={16}/></button></div>}
+            <form className="composer" onSubmit={sendMessage}>
+              <input ref={fileInputRef} type="file" accept="image/*,video/*,audio/*,application/pdf" hidden onChange={(e) => { uploadAndSend(e.target.files?.[0]); e.target.value = ""; }} />
+              <button type="button" className="icon-btn" title="ছবি/ভিডিও/ফাইল পাঠান" disabled={mediaBusy} onClick={() => fileInputRef.current?.click()}><Paperclip/></button>
+              {recording ? <button type="button" className="recording-btn" onClick={stopVoiceRecording}><Square size={16}/> বন্ধ</button> : <button type="button" className="icon-btn" title="ভয়েস মেসেজ" onClick={startVoiceRecording}><Mic/></button>}
 
               <input
                 value={draft}
@@ -907,7 +1014,7 @@ export default function App() {
 
               <button
                 className="send-btn"
-                disabled={!draft.trim()}
+                disabled={!draft.trim() || mediaBusy}
               >
                 <Send size={19} />
               </button>
@@ -975,15 +1082,15 @@ export default function App() {
               {profile?.display_name || "MyChat User"}
             </p>
 
+            <input ref={avatarInputRef} type="file" accept="image/*" hidden onChange={(e) => { uploadAvatar(e.target.files?.[0]); e.target.value = ""; }} />
+            <button className="outline wide" disabled={avatarBusy} onClick={() => avatarInputRef.current?.click()}><ImageIcon size={16}/> {avatarBusy ? "আপলোড হচ্ছে..." : "প্রোফাইল ছবি পরিবর্তন"}</button>
+
             {session.user.email?.endsWith(
               "@mychat.invalid"
             ) ? (
               <>
                 <p className="muted">
-                  তোমার অ্যাকাউন্টে ইমেইল যুক্ত করার
-                  সুবিধা ভবিষ্যৎ ধাপে চালু করা হবে।
-                  এখনই ইমেইল পরিবর্তন করলে Username
-                  Login-এ সমস্যা হতে পারে।
+                  ইমেইল ভেরিফাই করার পরও তুমি আগের Username ও Password দিয়ে লগইন করতে পারবে। চাইলে Verified Email দিয়েও লগইন করা যাবে।
                 </p>
 
                 <form
