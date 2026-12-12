@@ -213,8 +213,8 @@ export default function App() {
         .from("messages")
         .select("*")
         .eq("conversation_id", activeChat.id)
-        .order("created_at", { ascending: true })
-        .limit(300);
+        .order("created_at", { ascending: false })
+        .limit(100);
 
       if (!alive) return;
 
@@ -223,7 +223,7 @@ export default function App() {
         return;
       }
 
-      setMessages(data || []);
+      setMessages((data || []).slice().reverse());   // newest 100, oldest first
 
       await supabase
         .from("messages")
@@ -233,7 +233,11 @@ export default function App() {
         .is("read_at", null);
     };
 
+    let subscribedOnce = false;
     loadMessages();
+    const onBack = () => { if (document.visibilityState === "visible") loadMessages(); };
+    document.addEventListener("visibilitychange", onBack);
+    window.addEventListener("online", onBack);
 
     const channel = supabase
       .channel("chat-" + activeChat.id)
@@ -248,7 +252,7 @@ export default function App() {
         (payload) => {
           setMessages((prev) =>
             prev.some((m) => m.id === payload.new.id)
-              ? prev
+              ? prev.map((m) => (m.id === payload.new.id ? payload.new : m))
               : [...prev, payload.new]
           );
 
@@ -292,6 +296,9 @@ export default function App() {
       })
       .subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
+          typingChannelRef.current = channel;
+          if (subscribedOnce) loadMessages();   // reconnected: fill in anything missed
+          subscribedOnce = true;
           await channel.track({
             user_id: session.user.id,
           });
@@ -300,6 +307,9 @@ export default function App() {
 
     return () => {
       alive = false;
+      typingChannelRef.current = null;
+      document.removeEventListener("visibilitychange", onBack);
+      window.removeEventListener("online", onBack);
       supabase.removeChannel(channel);
     };
   }, [activeChat?.id, session?.user?.id]);
@@ -316,58 +326,38 @@ export default function App() {
     setBusy(true);
     setNotice("");
 
-    const cleanUsername = username.trim().toLowerCase();
+    const typed = username.trim().toLowerCase();
+    const isEmail = typed.includes("@");
+    const cleanUsername = typed;
 
     try {
-      if (!/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
-        throw new Error(
-          "ইউজারনেম ৩-২৪ অক্ষরের হতে হবে। ইংরেজি ছোট হাতের অক্ষর, সংখ্যা ও _ ব্যবহার করো।"
-        );
+      if (!isEmail && !/^[a-z0-9_]{3,24}$/.test(cleanUsername)) {
+        throw new Error("নাম ৩-২৪ অক্ষরের হতে হবে: ইংরেজি ছোট হাতের অক্ষর, সংখ্যা ও _ ব্যবহার করুন, অথবা ইমেইল দিন।");
       }
-
       if (password.length < 6) {
-        throw new Error("পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।");
+        throw new Error("পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।");
       }
 
-      const action =
-        authMode === "signup" ? "signup" : "login";
-
-      const { data, error } =
-        await supabase.functions.invoke("username-auth", {
-          body: {
-            action,
-            username: cleanUsername,
-            display_name: displayName.trim() || cleanUsername,
-            password,
-          },
+      if (authMode === "signup") {
+        if (isEmail) throw new Error("প্রথমে শুধু নাম দিয়ে অ্যাকাউন্ট খুলুন; ইমেইল পরে যোগ করতে পারবেন।");
+        const { data, error } = await supabase.functions.invoke("username-auth", {
+          body: { action: "signup", username: cleanUsername, display_name: displayName.trim() || cleanUsername, password },
         });
-
-      if (error) {
-        throw new Error(data?.error || error.message);
+        if (error || !data?.success) {
+          let msg = data?.error;
+          try { msg = msg || (await error?.context?.json())?.error; } catch (_) {}
+          throw new Error(msg || error?.message || "অ্যাকাউন্ট খোলা যায়নি।");
+        }
       }
 
-      if (!data?.success) {
-        throw new Error(
-          data?.error || "অ্যাকাউন্টে প্রবেশ করা যায়নি।"
-        );
+      // Log in straight from the phone: Supabase then rate-limits each person by their own IP.
+      const { error: sessionError } = await supabase.auth.signInWithPassword({
+        email: isEmail ? cleanUsername : `${cleanUsername}@mychat.invalid`,
+        password,
+      });
+      if (sessionError) {
+        throw new Error(sessionError.status === 429 ? "অনেকবার চেষ্টা হয়েছে, কিছুক্ষণ পরে আবার চেষ্টা করুন।" : "নাম/ইমেইল অথবা পাসওয়ার্ড ভুল।");
       }
-
-      if (
-        !data?.session?.access_token ||
-        !data?.session?.refresh_token
-      ) {
-        throw new Error(
-          "সার্ভার থেকে Login Session পাওয়া যায়নি।"
-        );
-      }
-
-      const { error: sessionError } =
-        await supabase.auth.setSession({
-          access_token: data.session.access_token,
-          refresh_token: data.session.refresh_token,
-        });
-
-      if (sessionError) throw sessionError;
 
       setPassword("");
       setUsername(cleanUsername);
@@ -515,17 +505,28 @@ export default function App() {
 
     setDraft("");
 
+    // Show the message instantly; the client-made id lets the realtime echo replace it.
+    const id = crypto.randomUUID();
+    setMessages((prev) => [
+      ...prev,
+      { id, conversation_id: activeChat.id, sender_id: session.user.id, body, created_at: new Date().toISOString(), read_at: null, pending: true },
+    ]);
+
     const { error } = await supabase
       .from("messages")
       .insert({
+        id,
         conversation_id: activeChat.id,
         sender_id: session.user.id,
         body,
       });
 
     if (error) {
+      setMessages((prev) => prev.filter((m) => m.id !== id));
       setDraft(body);
       setNotice(error.message);
+    } else {
+      setMessages((prev) => prev.map((m) => (m.id === id ? { ...m, pending: false } : m)));
     }
   }
 
