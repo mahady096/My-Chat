@@ -9,7 +9,7 @@
 Supabase → Edge Functions → Secrets-এ এই নাম ব্যবহার করো:
 
 - `SERVICE_ROLE_KEY` = Supabase Secret key (`sb_secret_...` / service role secret)
-- `ALLOWED_ORIGINS` = `https://chat-cyan-eight.vercel.app` (তোমার বর্তমান Vercel domain আলাদা হলে সেটি বসাও)
+- `ALLOWED_ORIGINS` = `https://my-chat-cyan-eight.vercel.app` (তোমার বর্তমান Vercel domain আলাদা হলে সেটি বসাও)
 
 কোনো Secret key Vercel-এর `VITE_` variable-এ বা GitHub-এ দেবে না।
 
@@ -57,3 +57,7 @@ Environment Variables পরিবর্তনের পর Redeploy করো�
 4. App-এ Username + Password দিয়ে লগইন করুন। ইমেইল ভেরিফাই করে Auth email বদলালেও `profiles.username` অপরিবর্তিত থাকবে, তাই Username Login কাজ করবে। Verified Email দিয়েও Login করা যাবে।
 
 **নিরাপত্তা:** `SERVICE_ROLE_KEY` কখনো Vercel-এর `VITE_` ভেরিয়েবল, frontend code বা GitHub-এ রাখবেন না; এটি শুধু Supabase Edge Function Secret-এ থাকবে।
+
+
+## সমস্যা হলে: ফাংশনের স্বাস্থ্য-পরীক্ষা
+ব্রাউজারে `https://<আপনার-প্রজেক্ট>.supabase.co/functions/v1/username-auth` খুলুন। `allowed_origins` তালিকায় আপনার সাইটের ঠিকানা (`https://my-chat-cyan-eight.vercel.app`) আছে কি না, আর `profiles_username_column` ও `signup_attempts_table` `true` কি না দেখুন। `false` হলে সংশ্লিষ্ট SQL (`username_login_compat.sql`, `patch_v2_security_realtime.sql`) চালান।
